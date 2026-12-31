@@ -1,48 +1,48 @@
 # AmdRollback
 
-Programa simples para Windows que volta o driver AMD Adrenalin para uma versão anterior. Escolhes a versão numa lista e ele trata do resto.
+A small Windows tool that rolls the AMD Adrenalin driver back to an earlier version. Pick a version from a list and it does the rest.
 
-O instalador da AMD apaga o driver antigo, por isso o "Reverter controlador" do Windows muitas vezes não funciona.
+AMD's installer removes the old driver, so Windows' own "Roll Back Driver" button often doesn't work.
 
-> **Estado:** a deteção, a lista, o download e a verificação foram testados numa RX 7600 com Windows 11. A instalação em si ainda não foi testada.
+> **Status:** detection, the version list, download and verification were tested on an RX 7600 with Windows 11. The installation step has not been tested yet.
 
-## Usar
+## How to use
 
-1. Carrega em **Code → Download ZIP** e extrai a pasta toda.
-2. Abre `AmdRollback.bat`. Se o Windows avisar que o ficheiro veio da Internet, carrega em **Mais informações → Executar mesmo assim**.
-3. A versão anterior já vem escolhida; muda se quiseres outra. Fecha jogos e vídeos e carrega em **Instalar**.
-4. Reinicia no fim e desliga as atualizações automáticas no AMD Software, para ele não voltar a instalar a versão nova.
+1. Click **Code → Download ZIP** and extract the whole folder.
+2. Open `AmdRollback.bat`. If Windows warns that the file came from the Internet, click **More info → Run anyway**.
+3. The previous version is already selected; choose another one if you prefer. Close games and videos, then click **Install**.
+4. Restart when it finishes, and turn off automatic updates in AMD Software so it doesn't install the newer version again.
 
-A placa é reconhecida automaticamente. Se não for, escolhe-a na lista que aparece.
+Your GPU is detected automatically. If it isn't recognized, choose it from the list that appears.
 
-## O que faz
+## What it does
 
-1. Lê o modelo da placa e a versão instalada.
-2. Procura no site da AMD as versões publicadas para essa placa. Não há versões nem links fixos no código.
-3. Descarrega o instalador oficial (600 MB a 1,7 GB) para a pasta `instaladores`.
-4. Verifica a assinatura digital da AMD e procura o ID da tua placa dentro do instalador. Se não a suportar, não instala.
-5. Tenta criar um ponto de restauro, instala e confirma que a versão ficou ativa.
+1. Reads your GPU model and installed version.
+2. Looks up the versions AMD publishes for that GPU. No versions or download links are hard-coded.
+3. Downloads the official installer (600 MB to 1.7 GB) to the `installers` folder.
+4. Checks AMD's digital signature and looks for your GPU's ID inside the installer. If your GPU isn't supported, it doesn't install.
+5. Tries to create a restore point, installs, and confirms that the chosen version is active.
 
-## Sem janela
+## Without the window
 
-`Voltar driver AMD.bat` volta diretamente à versão anterior. Também aceita opções:
+`Quick rollback.bat` goes straight to the previous version. It also accepts options:
 
-| Opção | Efeito |
+| Option | Effect |
 | --- | --- |
-| `-Listar` | mostra as versões disponíveis |
-| `-Versao X.Y.Z` | instala essa versão |
-| `-Simular` | mostra o que faria, sem alterar nada |
-| `-SoDescarregar` | só descarrega e verifica o instalador |
-| `-Placa "RX 7600"` | indica o modelo, se a deteção falhar |
-| `-Sim` | não pede confirmação |
-| `-Reiniciar` | reinicia o PC no fim |
-| `-SemPontoRestauro` | não cria ponto de restauro |
+| `-List` | show the available versions |
+| `-Version X.Y.Z` | install that version |
+| `-DryRun` | show what it would do, without changing anything |
+| `-DownloadOnly` | only download and verify the installer |
+| `-Gpu "RX 7600"` | give the model, if detection fails |
+| `-Yes` | don't ask for confirmation |
+| `-Restart` | restart the PC when done |
+| `-NoRestorePoint` | don't create a restore point |
 
-## Requisitos
+## Requirements
 
-- Windows 10 ou 11 de 64 bits
-- Placa ou gráficos integrados AMD com drivers Adrenalin no site da AMD
+- 64-bit Windows 10 or 11
+- An AMD GPU or integrated graphics with Adrenalin drivers on AMD's website
 
-Em portáteis, o fabricante pode usar um driver próprio; nesse caso, prefere o dele.
+Laptop makers sometimes ship their own driver; if yours does, prefer that one.
 
-Projeto não oficial, sem ligação à AMD. O instalador da AMD não está incluído.
+Unofficial project, not affiliated with AMD. AMD's installer is not included.

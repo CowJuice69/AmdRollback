@@ -1,9 +1,9 @@
-﻿# Janela do AmdRollback: mostra as versões disponíveis e chama o AmdRollback.ps1 para instalar a escolhida.
+﻿# AmdRollback window: lists the available versions and calls AmdRollback.ps1 to install the chosen one.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 
 $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$motor = Join-Path $PSScriptRoot 'AmdRollback.ps1'
+$engine = Join-Path $PSScriptRoot 'AmdRollback.ps1'
 $log = Join-Path $PSScriptRoot 'AmdRollback.log'
 
 [xml]$xaml = @'
@@ -17,164 +17,166 @@ $log = Join-Path $PSScriptRoot 'AmdRollback.log'
       <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
     <StackPanel Grid.Row="0" Margin="0,0,0,14">
-      <TextBlock x:Name="Placa" Text="A identificar a placa..." FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap"/>
-      <TextBlock x:Name="Atual" Foreground="#FF555555" Margin="0,4,0,0" TextWrapping="Wrap"/>
+      <TextBlock x:Name="GpuName" Text="Identifying the GPU..." FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock x:Name="Current" Foreground="#FF555555" Margin="0,4,0,0" TextWrapping="Wrap"/>
     </StackPanel>
-    <StackPanel x:Name="PainelModelo" Grid.Row="1" Visibility="Collapsed" Margin="0,0,0,12">
-      <TextBlock TextWrapping="Wrap" Text="Escolhe a tua placa gráfica ou, se for integrada, o teu processador:"/>
-      <ComboBox x:Name="Modelo" Margin="0,6,0,0" Padding="6" DisplayMemberPath="Titulo" IsTextSearchEnabled="True" MaxDropDownHeight="320" AutomationProperties.Name="Modelo da placa ou do processador"/>
+    <StackPanel x:Name="ModelPanel" Grid.Row="1" Visibility="Collapsed" Margin="0,0,0,12">
+      <TextBlock TextWrapping="Wrap" Text="Choose your graphics card or, for integrated graphics, your processor:"/>
+      <ComboBox x:Name="Model" Margin="0,6,0,0" Padding="6" DisplayMemberPath="Title" IsTextSearchEnabled="True" MaxDropDownHeight="320" AutomationProperties.Name="Graphics card or processor model"/>
     </StackPanel>
-    <ListView x:Name="Lista" Grid.Row="2" SelectionMode="Single" AutomationProperties.Name="Versões do driver">
+    <ListView x:Name="Versions" Grid.Row="2" SelectionMode="Single" AutomationProperties.Name="Driver versions">
       <ListView.View>
         <GridView>
-          <GridViewColumn Header="Versão" Width="100" DisplayMemberBinding="{Binding Versao}"/>
-          <GridViewColumn Header="Data" Width="110" DisplayMemberBinding="{Binding Data}"/>
-          <GridViewColumn Header="Tipo" Width="90" DisplayMemberBinding="{Binding Tipo}"/>
-          <GridViewColumn Header="Tamanho" Width="90" DisplayMemberBinding="{Binding Tamanho}"/>
-          <GridViewColumn Header="Notas" Width="140" DisplayMemberBinding="{Binding Nota}"/>
+          <GridViewColumn Header="Version" Width="95" DisplayMemberBinding="{Binding Version}"/>
+          <GridViewColumn Header="Date" Width="105" DisplayMemberBinding="{Binding Date}"/>
+          <GridViewColumn Header="Type" Width="85" DisplayMemberBinding="{Binding Type}"/>
+          <GridViewColumn Header="Size" Width="80" DisplayMemberBinding="{Binding Size}"/>
+          <GridViewColumn Header="Notes" Width="165" DisplayMemberBinding="{Binding Note}"/>
         </GridView>
       </ListView.View>
     </ListView>
     <StackPanel Grid.Row="3" Margin="0,14,0,0">
-      <CheckBox x:Name="Restauro" IsChecked="True" Content="Criar um ponto de restauro antes"/>
-      <CheckBox x:Name="Reiniciar" Content="Reiniciar o PC no fim" Margin="0,6,0,0"/>
+      <CheckBox x:Name="RestorePoint" IsChecked="True" Content="Create a restore point first"/>
+      <CheckBox x:Name="Restart" Content="Restart the PC when done" Margin="0,6,0,0"/>
     </StackPanel>
     <StackPanel Grid.Row="4" Margin="0,14,0,0">
-      <TextBlock x:Name="Estado" TextWrapping="Wrap"/>
-      <ProgressBar x:Name="Barra" IsIndeterminate="True" Height="4" Margin="0,8,0,0"/>
+      <TextBlock x:Name="Status" TextWrapping="Wrap"/>
+      <ProgressBar x:Name="Bar" IsIndeterminate="True" Height="4" Margin="0,8,0,0"/>
     </StackPanel>
     <DockPanel Grid.Row="5" Margin="0,14,0,0" LastChildFill="False">
-      <Button x:Name="Atualizar" DockPanel.Dock="Left" Content="Atualizar lista" Padding="14,8"/>
-      <Button x:Name="Instalar" DockPanel.Dock="Right" Content="Instalar" Padding="20,8" FontWeight="SemiBold" IsEnabled="False"/>
+      <Button x:Name="Refresh" DockPanel.Dock="Left" Content="Refresh list" Padding="14,8"/>
+      <Button x:Name="Install" DockPanel.Dock="Right" Content="Install" Padding="20,8" FontWeight="SemiBold" IsEnabled="False"/>
     </DockPanel>
   </Grid>
 </Window>
 '@
-$janela = [Windows.Markup.XamlReader]::Load((New-Object Xml.XmlNodeReader $xaml))
+$window = [Windows.Markup.XamlReader]::Load((New-Object Xml.XmlNodeReader $xaml))
 $ui = @{}
-foreach ($n in 'Placa', 'Atual', 'PainelModelo', 'Modelo', 'Lista', 'Restauro', 'Reiniciar', 'Estado', 'Barra', 'Atualizar', 'Instalar') {
-    $ui[$n] = $janela.FindName($n)
+foreach ($n in 'GpuName', 'Current', 'ModelPanel', 'Model', 'Versions', 'RestorePoint', 'Restart', 'Status', 'Bar', 'Refresh', 'Install') {
+    $ui[$n] = $window.FindName($n)
 }
 $script:proc = $null
-$script:modo = ''
+$script:mode = ''
 $script:json = ''
-$script:versao = ''
+$script:chosen = ''
 
-function Set-Ocupado([bool]$sim, [string]$texto) {
-    $ui.Estado.Text = $texto
-    $ui.Barra.Visibility = if ($sim) { 'Visible' } else { 'Hidden' }
-    foreach ($n in 'Lista', 'Atualizar', 'Restauro', 'Reiniciar', 'Modelo') { $ui[$n].IsEnabled = -not $sim }
-    Update-Botao $sim
+function Update-InstallButton([bool]$busy) {
+    $s = $ui.Versions.SelectedItem
+    $ui.Install.Content = if ($s) { "Install $($s.Version)" } else { 'Install' }
+    $ui.Install.IsEnabled = (-not $busy) -and $s -and (-not $s.IsCurrent)
 }
 
-function Update-Botao([bool]$ocupado) {
-    $s = $ui.Lista.SelectedItem
-    $ui.Instalar.Content = if ($s) { "Instalar $($s.Versao)" } else { 'Instalar' }
-    $ui.Instalar.IsEnabled = (-not $ocupado) -and $s -and (-not $s.Atual)
+function Set-Busy([bool]$busy, [string]$text) {
+    $ui.Status.Text = $text
+    $ui.Bar.Visibility = if ($busy) { 'Visible' } else { 'Hidden' }
+    foreach ($n in 'Versions', 'Refresh', 'RestorePoint', 'Restart', 'Model') { $ui[$n].IsEnabled = -not $busy }
+    Update-InstallButton $busy
 }
 
-function Get-ArgsBase {
-    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$motor`"")
-    # A chave só tem letras e números, por isso é segura na linha de comandos.
-    if ($ui.Modelo.SelectedItem) { $a += @('-Placa', $ui.Modelo.SelectedItem.Chave) }
+function Get-BaseArgs {
+    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$engine`"")
+    # The key only has letters and digits, so it is safe on the command line.
+    if ($ui.Model.SelectedItem) { $a += @('-Gpu', $ui.Model.SelectedItem.Key) }
     return $a
 }
 
-function Start-Lista {
-    $a = Get-ArgsBase
+function Start-Listing {
+    $a = Get-BaseArgs
     $script:json = [IO.Path]::GetTempFileName()
-    $script:modo = 'lista'
-    Set-Ocupado $true 'A procurar as versões no site da AMD...'
-    $script:proc = Start-Process $ps -ArgumentList ($a + @('-JsonPara', "`"$script:json`"")) -WindowStyle Hidden -PassThru
-    $null = $script:proc.Handle   # sem isto, o ExitCode pode vir vazio
-    $relogio.Start()
+    $script:mode = 'list'
+    Set-Busy $true "Looking up versions on AMD's website..."
+    $script:proc = Start-Process $ps -ArgumentList ($a + @('-JsonTo', "`"$script:json`"")) -WindowStyle Hidden -PassThru
+    $null = $script:proc.Handle   # without this, ExitCode may be empty
+    $timer.Start()
 }
 
-function Complete-Lista {
-    $dados = $null
-    try { $dados = Get-Content -LiteralPath $script:json -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
+function Complete-Listing {
+    $data = $null
+    try { $data = Get-Content -LiteralPath $script:json -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
     Remove-Item -LiteralPath $script:json -ErrorAction SilentlyContinue
-    $ui.Lista.Items.Clear()
-    if (-not $dados -or $dados.Erro) {
-        $ui.Atual.Text = ''
-        if ($dados.Escolhas) {
-            $ui.Placa.Text = 'Qual é a tua placa?'
-            $ui.PainelModelo.Visibility = 'Visible'
-            foreach ($e in $dados.Escolhas) { [void]$ui.Modelo.Items.Add($e) }
-            Set-Ocupado $false 'Não reconheci a placa pelo nome. Escolhe-a na lista; antes de instalar, confirmo que o driver serve para ela.'
+    $ui.Versions.Items.Clear()
+    if (-not $data -or $data.Error) {
+        $ui.Current.Text = ''
+        if ($data.Choices) {
+            $ui.GpuName.Text = 'Which GPU do you have?'
+            $ui.ModelPanel.Visibility = 'Visible'
+            $ui.Model.Items.Clear()
+            foreach ($c in $data.Choices) { [void]$ui.Model.Items.Add($c) }
+            Set-Busy $false 'The GPU was not recognized by name. Choose it from the list; the driver is checked against your hardware before installing.'
             return
         }
-        $ui.Placa.Text = 'Não consegui carregar a lista'
-        Set-Ocupado $false $(if ($dados.Erro) { $dados.Erro } else { 'O AmdRollback.ps1 não devolveu dados. Confirma que está na mesma pasta.' })
+        $ui.GpuName.Text = 'Could not load the list'
+        Set-Busy $false $(if ($data.Error) { $data.Error } else { 'AmdRollback.ps1 returned no data. Make sure it is in the same folder.' })
         return
     }
-    $ui.Placa.Text = $dados.Placa
-    $ui.Atual.Text = if ($dados.Versao) { "Instalado: Adrenalin $($dados.Versao) (driver $($dados.Driver))" } else { "Instalado: driver $($dados.Driver), sem versão do Adrenalin" }
-    foreach ($v in $dados.Versoes) {
-        $notas = @()
-        if ($v.Versao -eq $dados.Versao) { $notas += 'Instalada agora' }
-        elseif ($v.Versao -eq $dados.Sugerida) { $notas += 'Anterior' }
-        if ($v.Usada -and $v.Versao -ne $dados.Versao) { $notas += 'já usada' }
-        $linha = [pscustomobject]@{
-            Versao = $v.Versao; Data = $v.Data; Tipo = $v.Tipo; Tamanho = $v.Tamanho
-            Nota = $notas -join ', '; Atual = ($v.Versao -eq $dados.Versao)
+    $ui.GpuName.Text = $data.Gpu
+    $ui.Current.Text = if ($data.Version) { "Installed: Adrenalin $($data.Version) (driver $($data.Driver))" } else { "Installed: driver $($data.Driver), unknown Adrenalin version" }
+    foreach ($v in $data.Versions) {
+        $isCurrent = $v.Version -eq $data.Version
+        $notes = @()
+        if ($isCurrent) { $notes += 'Installed now' }
+        elseif ($v.Version -eq $data.Suggested) { $notes += 'Previous' }
+        if ($v.Used -and -not $isCurrent) { $notes += 'Used before' }
+        $row = [pscustomobject]@{
+            Version = $v.Version; Date = $v.Date; Type = $v.Type; Size = $v.Size
+            Note = $notes -join ', '; IsCurrent = $isCurrent
         }
-        [void]$ui.Lista.Items.Add($linha)
-        if ($v.Versao -eq $dados.Sugerida) { $ui.Lista.SelectedItem = $linha }
+        [void]$ui.Versions.Items.Add($row)
+        if ($v.Version -eq $data.Suggested) { $ui.Versions.SelectedItem = $row }
     }
-    Set-Ocupado $false 'Escolhe a versão que queres instalar.'
-    if ($ui.Lista.SelectedItem) { $ui.Lista.ScrollIntoView($ui.Lista.SelectedItem) }
+    Set-Busy $false 'Choose the version you want to install.'
+    if ($ui.Versions.SelectedItem) { $ui.Versions.ScrollIntoView($ui.Versions.SelectedItem) }
 }
 
-function Start-Instalacao {
-    $s = $ui.Lista.SelectedItem
+function Start-Install {
+    $s = $ui.Versions.SelectedItem
     if (-not $s) { return }
-    $msg = "Instalar o Adrenalin $($s.Versao)?`n`nO ecrã vai piscar ou ficar preto durante uns momentos. Guarda o trabalho e fecha jogos e vídeos."
-    if ($ui.Reiniciar.IsChecked) { $msg += "`n`nO PC reinicia 30 segundos depois de acabar." }
-    if ([Windows.MessageBox]::Show($janela, $msg, 'AmdRollback', 'OKCancel', 'Warning') -ne 'OK') { return }
+    $msg = "Install Adrenalin $($s.Version)?`n`nThe screen will flicker or go black for a moment. Save your work and close games and videos."
+    if ($ui.Restart.IsChecked) { $msg += "`n`nThe PC restarts 30 seconds after it finishes." }
+    if ([Windows.MessageBox]::Show($window, $msg, 'AmdRollback', 'OKCancel', 'Warning') -ne 'OK') { return }
     try {
-        $a = (Get-ArgsBase) + @('-Versao', $s.Versao, '-Sim')
-        if (-not $ui.Restauro.IsChecked) { $a += '-SemPontoRestauro' }
-        if ($ui.Reiniciar.IsChecked) { $a += '-Reiniciar' }
+        $a = (Get-BaseArgs) + @('-Version', $s.Version, '-Yes')
+        if (-not $ui.RestorePoint.IsChecked) { $a += '-NoRestorePoint' }
+        if ($ui.Restart.IsChecked) { $a += '-Restart' }
         $script:proc = Start-Process $ps -ArgumentList $a -Verb RunAs -PassThru
         $null = $script:proc.Handle
-    } catch { $ui.Estado.Text = "Não começou: $($_.Exception.Message)"; return }
-    $script:versao = $s.Versao
-    $script:modo = 'instalar'
-    Set-Ocupado $true "A descarregar e instalar o Adrenalin $($s.Versao). O progresso aparece na outra janela; não a feches."
-    $relogio.Start()
+    } catch { $ui.Status.Text = "Could not start: $($_.Exception.Message)"; return }
+    $script:chosen = $s.Version
+    $script:mode = 'install'
+    Set-Busy $true "Downloading and installing Adrenalin $($s.Version). Progress is shown in the other window; do not close it."
+    $timer.Start()
 }
 
-function Complete-Instalacao {
+function Complete-Install {
     if ($script:proc.ExitCode -eq 0) {
-        [void][Windows.MessageBox]::Show($janela, "O Adrenalin $script:versao está instalado.`n`nReinicia o PC e desliga as atualizações automáticas no AMD Software, para ele não voltar a instalar a versão nova.", 'AmdRollback', 'OK', 'Information')
-        Start-Lista
+        [void][Windows.MessageBox]::Show($window, "Adrenalin $script:chosen is installed.`n`nRestart the PC and turn off automatic updates in AMD Software so it does not install the newer version again.", 'AmdRollback', 'OK', 'Information')
+        Start-Listing
         return
     }
-    $erro = $null
+    $err = $null
     if (Test-Path -LiteralPath $log) {
-        $erro = Get-Content -LiteralPath $log -Tail 40 | Where-Object { $_ -match '^ERRO: ' } | Select-Object -Last 1
+        $err = Get-Content -LiteralPath $log -Tail 40 | Where-Object { $_ -match '^ERROR: ' } | Select-Object -Last 1
     }
-    if (-not $erro) { $erro = 'A instalação não terminou.' }
-    Set-Ocupado $false "$erro`nDetalhes em: $log"
+    if (-not $err) { $err = 'The installation did not finish.' }
+    Set-Busy $false "$err`nDetails: $log"
 }
 
-$relogio = New-Object Windows.Threading.DispatcherTimer
-$relogio.Interval = [TimeSpan]::FromMilliseconds(300)
-$relogio.Add_Tick({
+$timer = New-Object Windows.Threading.DispatcherTimer
+$timer.Interval = [TimeSpan]::FromMilliseconds(300)
+$timer.Add_Tick({
     if (-not $script:proc.HasExited) { return }
-    $relogio.Stop()
-    if ($script:modo -eq 'lista') { Complete-Lista } else { Complete-Instalacao }
+    $timer.Stop()
+    if ($script:mode -eq 'list') { Complete-Listing } else { Complete-Install }
 })
-$ui.Lista.Add_SelectionChanged({ Update-Botao $false })
-$ui.Atualizar.Add_Click({ Start-Lista })
-$ui.Modelo.Add_SelectionChanged({ if ($ui.Modelo.SelectedItem) { Start-Lista } })
-$ui.Instalar.Add_Click({ Start-Instalacao })
-$janela.Add_ContentRendered({ Start-Lista })
-$janela.Add_Closing({
-    if ($script:modo -eq 'instalar' -and $script:proc -and -not $script:proc.HasExited) {
-        [void][Windows.MessageBox]::Show($janela, 'Espera que a instalação termine antes de fechar.', 'AmdRollback', 'OK', 'Warning')
+$ui.Versions.Add_SelectionChanged({ Update-InstallButton $false })
+$ui.Refresh.Add_Click({ Start-Listing })
+$ui.Model.Add_SelectionChanged({ if ($ui.Model.SelectedItem) { Start-Listing } })
+$ui.Install.Add_Click({ Start-Install })
+$window.Add_ContentRendered({ Start-Listing })
+$window.Add_Closing({
+    if ($script:mode -eq 'install' -and $script:proc -and -not $script:proc.HasExited) {
+        [void][Windows.MessageBox]::Show($window, 'Wait for the installation to finish before closing.', 'AmdRollback', 'OK', 'Warning')
         $_.Cancel = $true
     }
 })
-[void]$janela.ShowDialog()
+[void]$window.ShowDialog()
