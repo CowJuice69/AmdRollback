@@ -1,15 +1,21 @@
 ﻿<#
-  AmdRollback - volta o driver AMD Adrenalin para a versão anterior.
+  AmdRollback - volta o driver AMD Adrenalin para uma versão anterior.
+  A placa, as versões e os links são descobertos na altura, no PC e no site da AMD.
 
-  .\AmdRollback.ps1                    volta à versão instalada antes da atual
-  .\AmdRollback.ps1 -Versao 26.10.1    instala uma versão concreta
+  .\AmdRollback.ps1                    volta à versão anterior
+  .\AmdRollback.ps1 -Listar            mostra as versões disponíveis para a tua placa
+  .\AmdRollback.ps1 -Versao X.Y.Z      instala uma versão concreta
   .\AmdRollback.ps1 -Simular           mostra o que faria, sem alterar nada
   .\AmdRollback.ps1 -SoDescarregar     só descarrega e verifica o instalador
-  Outras opções: -Sim (não pergunta), -Reiniciar (reinicia no fim), -SemPontoRestauro
+  Outras opções: -Placa "nome da placa" (só se a deteção falhar), -Sim (não pergunta),
+                 -Reiniciar (reinicia no fim), -SemPontoRestauro
 #>
 [CmdletBinding()]
 param(
     [ValidatePattern('^(\d{2}\.\d{1,2}\.\d{1,2})?$')][string]$Versao = '',
+    [ValidatePattern('^[A-Za-z0-9 .+()/-]*$')][string]$Placa = '',
+    [string]$JsonPara = '',   # usado pela janela (AmdRollback-UI.ps1)
+    [switch]$Listar,
     [switch]$Simular,
     [switch]$SoDescarregar,
     [switch]$Sim,
@@ -20,26 +26,32 @@ param(
 $ErrorActionPreference = 'Stop'
 $sys32 = Join-Path $env:SystemRoot 'System32'
 $curl = Join-Path $sys32 'curl.exe'
+$tar = Join-Path $sys32 'tar.exe'
 $pnputil = Join-Path $sys32 'pnputil.exe'
 $pastaInst = Join-Path $PSScriptRoot 'instaladores'
-$ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
-$referer = 'https://www.amd.com/en/support/download/drivers.html'
-
-# SHA-256 já confirmados. As outras versões são validadas pela assinatura digital da AMD.
-$hashes = @{
-    '26.11.2' = 'D110847BEAC0A0F7356104531EBAE119C0140AB16BBBF0BDF596FBC71A29E36B'
-}
+$catalogoUrl = 'https://www.amd.com/en/support/download/drivers.html'
+$ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36'
 
 function Passo($t) { Write-Host "`n==> $t" -ForegroundColor Cyan }
 function Aviso($t) { Write-Host "AVISO: $t" -ForegroundColor Yellow }
 
-function Get-DriverAtual {
-    $classe = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
-    Get-ChildItem $classe -ErrorAction SilentlyContinue |
-        Where-Object { $_.PSChildName -match '^\d{4}$' } |
-        ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
-        Where-Object { $_.MatchingDeviceId -match 'ven_1002' -and $_.RadeonSoftwareVersion } |
-        Select-Object -First 1 DriverDesc, DriverVersion, RadeonSoftwareVersion, InfPath
+# --- PC -----------------------------------------------------------------------
+function Get-PlacasAmd {
+    foreach ($g in Get-CimInstance Win32_VideoController | Where-Object { $_.PNPDeviceID -match 'VEN_1002' }) {
+        $dev = Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Enum\$($g.PNPDeviceID)" -ErrorAction SilentlyContinue
+        $drv = $null
+        if ($dev.Driver) {
+            $drv = Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$($dev.Driver)" -ErrorAction SilentlyContinue
+        }
+        [pscustomobject]@{
+            Nome      = $g.Name
+            Id        = $g.PNPDeviceID
+            Driver    = $g.DriverVersion
+            Versao    = [string]$drv.RadeonSoftwareVersion
+            Inf       = [string]$drv.InfPath
+            Hardware  = @(@($dev.HardwareID) + @($dev.CompatibleIDs) | Where-Object { $_ -match 'DEV_[0-9A-F]{4}' })
+        }
+    }
 }
 
 function Get-Historico {
@@ -47,64 +59,128 @@ function Get-Historico {
     $logs = @(Get-ChildItem "$env:SystemRoot\INF\setupapi.dev*.log" -ErrorAction SilentlyContinue | ForEach-Object FullName)
     $logs += "$env:ProgramFiles\AMD\CIM\Log\SetupCD.txt"
     foreach ($log in $logs) {
-        if (-not (Test-Path $log)) { continue }
-        Select-String -Path $log -Pattern 'AMDInstallManager\\(\d{2}\.\d{1,2}\.\d{1,2})\\' -ErrorAction SilentlyContinue |
+        if (-not (Test-Path -LiteralPath $log)) { continue }
+        Select-String -LiteralPath $log -Pattern 'AMDInstallManager\\(\d{2}\.\d{1,2}\.\d{1,2})\\' -ErrorAction SilentlyContinue |
             ForEach-Object { $_.Matches[0].Groups[1].Value }
     }
 }
 
-function Find-Url([string]$v) {
-    foreach ($prefixo in 'whql-', '') {
-        $url = "https://drivers.amd.com/drivers/${prefixo}amd-software-adrenalin-edition-$v-win11-c.exe"
-        $r = (& $curl -sIL --max-time 20 -A $ua -e $referer -w 'CODE=%{http_code}' $url) -join "`n"
-        if ($r -match 'CODE=200' -and $r -match '(?i)content-length:\s*(\d{8,})') {
-            return [pscustomobject]@{ Url = $url; Tamanho = [long]$Matches[1] }
-        }
-    }
+# --- site da AMD --------------------------------------------------------------
+function Get-Html([string]$url) {
+    $r = (& $curl -sSL --compressed --retry 3 --max-time 90 -A $ua -H 'Accept-Language: en-US' -w "`nHTTP=%{http_code}" $url) -join "`n"
+    if ($r -notmatch 'HTTP=200$') { throw "O site da AMD não respondeu como esperado: $url" }
+    return $r
 }
 
-function Find-VersaoAnteriorOnline([version]$atual) {
-    # Só é usado se não houver histórico: procura para trás, até 6 meses, no site da AMD.
-    $mes = Get-Date -Year (2000 + $atual.Major) -Month $atual.Minor -Day 1
-    for ($i = 0; $i -le 6; $i++) {
-        $m = $mes.AddMonths(-$i)
-        for ($p = 4; $p -ge 1; $p--) {
-            $v = '{0}.{1}.{2}' -f ($m.Year - 2000), $m.Month, $p
-            if ([version]$v -lt $atual -and (Find-Url $v)) { return $v }
-        }
-    }
+function ConvertTo-Chave([string]$nome) {
+    # "AMD Radeon(TM) RX 7600" -> "radeonrx7600"; "AMD Ryzen 5 5600G with Radeon Graphics" -> "ryzen55600g"
+    $n = $nome.ToLowerInvariant() -replace '\((tm|r)\)', ' ' -replace '\+', 'plus'
+    $n = $n -replace '\s(with|w/)\s.*$', '' -replace '\b\d+-core\b.*$', ''
+    $n = $n -replace '\b(amd|series|graphics|processor)\b', ' '
+    return ($n -replace '[^a-z0-9]', '')
 }
 
-function Test-Instalador([string]$ficheiro, [string]$v) {
-    if ($hashes[$v] -and (Get-FileHash $ficheiro -Algorithm SHA256).Hash -ne $hashes[$v]) { return $false }
-    $a = Get-AuthenticodeSignature $ficheiro
+function Get-Catalogo {
+    $html = [Net.WebUtility]::HtmlDecode((Get-Html $catalogoUrl))
+    $padrao = '"url":"(?<u>https://www\.amd\.com/[^"]+/drivers\.html/[^"]+)","title":"(?<t>[^"]+)"'
+    $itens = foreach ($m in [regex]::Matches($html, $padrao)) {
+        [pscustomobject]@{ Url = $m.Groups['u'].Value; Titulo = ($m.Groups['t'].Value -replace '[\u2122\u00AE]', '').Trim(); Chave = ConvertTo-Chave $m.Groups['t'].Value }
+    }
+    if (-not $itens) { throw 'Não consegui ler a lista de placas do site da AMD. Tenta mais tarde.' }
+    return $itens
+}
+
+function Find-Produto($catalogo, [string]$nome) {
+    $chave = ConvertTo-Chave $nome
+    if ($chave -notmatch '\d|vega|vii') { return }   # nomes genéricos, como "AMD Radeon Graphics"
+    $exato = $catalogo | Where-Object { $_.Chave -eq $chave -or $_.Chave -eq "radeon$chave" } | Select-Object -First 1
+    if ($exato) { return $exato }
+    # Ex.: o Windows só diz "Radeon RX Vega", mas no site há Vega 56 e Vega 64.
+    return $catalogo | Where-Object { $_.Chave.StartsWith($chave) } | Select-Object -First 1
+}
+
+function Get-Instaladores([string]$paginaPlaca) {
+    # Devolve as versões que a AMD publica para esta placa e para este Windows.
+    $so = if ([Environment]::OSVersion.Version.Build -ge 22000) { 'Windows 11' } else { 'Windows 10' }
+    $anteriores = $paginaPlaca -replace '/(previous-)?drivers\.html/', '/previous-drivers.html/'
+    $atuais = $paginaPlaca -replace '/(previous-)?drivers\.html/', '/drivers.html/'
+    $vistos = @{}
+    foreach ($url in $atuais, $anteriores) {
+        $seccoes = (Get-Html $url) -split '(?=<h2 class="accordion-header">)'
+        $doSo = @($seccoes | Where-Object { ($_ -split '</h2>')[0] -match "$so\b.*64" })
+        foreach ($s in $doSo) {
+            foreach ($bloco in $s -split '(?=<article\b)') {
+                foreach ($m in [regex]::Matches($bloco, '(?i)https://drivers\.amd\.com/[^"''\s<>]*adrenalin-edition-(\d{2}\.\d{1,2}\.\d{1,2})-[^"''\s<>/]*\.exe')) {
+                    $v = $m.Groups[1].Value
+                    # "minimalsetup" é só um descarregador e instala sempre a versão mais recente.
+                    if ($m.Value -match 'minimalsetup|_web\.exe' -or $vistos[$v]) { continue }
+                    $vistos[$v] = [pscustomobject]@{
+                        Versao  = $v
+                        Url     = $m.Value
+                        Data    = [regex]::Match($bloco, 'Release Date</strong>\s*<p>\s*(\d{4}-\d{2}-\d{2})').Groups[1].Value
+                        Tamanho = [regex]::Match($bloco, 'File Size</strong>\s*<p>\s*([^<]+?)\s*</p>').Groups[1].Value
+                        Tipo    = if ($m.Value -match '/whql-') { 'WHQL' } else { 'Opcional' }
+                    }
+                }
+            }
+        }
+    }
+    $vistos.Values | Sort-Object { [version]$_.Versao } -Descending
+}
+
+# --- instalador ---------------------------------------------------------------
+function Test-Assinatura([string]$ficheiro) {
+    $a = Get-AuthenticodeSignature -LiteralPath $ficheiro
     return ($a.Status -eq 'Valid' -and $a.SignerCertificate.Subject -match 'O="?Advanced Micro Devices')
 }
 
-function Get-Instalador([string]$v) {
+function Test-Compativel([string]$ficheiro, $gpu) {
+    # Procura o ID da placa nos INF do instalador. $true/$false, ou $null se não der para ler.
+    $tmp = Join-Path $pastaInst ('inf-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force $tmp | Out-Null
+    $ErrorActionPreference = 'Continue'
+    try {
+        $infs = @(& $tar -tf $ficheiro 2>$null | Where-Object { $_ -match '(?i)^Packages/Drivers/Display/[^/]+/[^/]+\.inf$' })
+        if (-not $infs) { return $null }
+        & $tar -xf $ficheiro -C $tmp $infs 2>$null
+        $extraidos = @(Get-ChildItem -LiteralPath $tmp -Recurse -Filter *.inf)
+        if (-not $extraidos) { return $null }
+        foreach ($inf in $extraidos) {
+            foreach ($id in $gpu.Hardware) {
+                $padrao = [regex]::Escape($id) + '\s*(,|;|$)'
+                if (Select-String -LiteralPath $inf.FullName -Pattern $padrao -Quiet) { return $true }
+            }
+        }
+        return $false
+    } finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+function Get-Instalador($item, $gpu) {
     New-Item -ItemType Directory -Force $pastaInst | Out-Null
-    $local = Get-ChildItem $pastaInst -Filter "*adrenalin-edition-$v-win11-c.exe" | Select-Object -First 1
-    if ($local) {
-        Write-Host "Já existe: $($local.FullName). A verificar..."
-        if (Test-Instalador $local.FullName $v) { return $local.FullName }
-        Aviso 'O ficheiro local está corrompido; vou descarregar outra vez.'
-        Remove-Item $local.FullName
-    }
-    $info = Find-Url $v
-    if (-not $info) { throw "Não encontrei o Adrenalin $v no site da AMD." }
-    $destino = Join-Path $pastaInst (Split-Path $info.Url -Leaf)
+    $destino = Join-Path $pastaInst (Split-Path $item.Url -Leaf)
     $parcial = "$destino.part"
-    Write-Host ("A descarregar {0:N0} MB de {1}" -f ($info.Tamanho / 1MB), $info.Url)
-    if (-not (Test-Path $parcial) -or (Get-Item $parcial).Length -ne $info.Tamanho) {
-        & $curl -fL -C - --retry 5 --progress-bar -A $ua -e $referer -o $parcial $info.Url | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "O download falhou (curl $LASTEXITCODE). Corre outra vez para continuar de onde ficou." }
+
+    # Reutiliza um instalador já descarregado, se for válido e servir para esta placa.
+    foreach ($f in Get-ChildItem -LiteralPath $pastaInst -Filter "*adrenalin-edition-$($item.Versao)-*.exe") {
+        Write-Host "A verificar o ficheiro existente: $($f.Name)"
+        if ((Test-Assinatura $f.FullName) -and (Test-Compativel $f.FullName $gpu)) { return $f.FullName }
+    }
+
+    Write-Host "A descarregar $($item.Url)"
+    & $curl -fL -C - --retry 5 --progress-bar -A $ua -e $catalogoUrl -o $parcial $item.Url | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        throw "O download falhou (curl $LASTEXITCODE). Corre outra vez para continuar. Se repetir, apaga: $parcial"
     }
     # A assinatura só é verificada em ficheiros .exe, por isso muda-se o nome primeiro.
-    Move-Item $parcial $destino -Force
-    if (-not (Test-Instalador $destino $v)) {
-        Remove-Item $destino
-        throw 'O ficheiro descarregado não passou na verificação e foi apagado.'
+    Move-Item -LiteralPath $parcial -Destination $destino -Force
+    if (-not (Test-Assinatura $destino)) {
+        Remove-Item -LiteralPath $destino
+        throw 'O ficheiro descarregado não tem uma assinatura válida da AMD e foi apagado.'
     }
+    $ok = Test-Compativel $destino $gpu
+    if ($ok -eq $false) { throw "Este instalador não suporta a tua placa ($($gpu.Nome)). Nada foi instalado." }
+    if ($null -eq $ok -and $Placa) { throw 'Não consegui confirmar que este driver serve para a tua placa. Nada foi instalado.' }
+    if ($null -eq $ok) { Aviso 'Não consegui confirmar no instalador que a placa é suportada; o site da AMD indica-o para ela.' }
     return $destino
 }
 
@@ -118,50 +194,99 @@ function Wait-InstaladorAmd {
     if ($ativos) { throw 'O instalador da AMD não terminou em 20 minutos. Não desligues o PC enquanto ele estiver a trabalhar.' }
 }
 
-function Find-PacoteNoStore([string]$v) {
-    # Procura no DriverStore o pacote gráfico da versão pretendida.
-    Get-ChildItem "$sys32\DriverStore\FileRepository" -Directory -Filter 'u0*.inf_amd64_*' -ErrorAction SilentlyContinue |
-        Where-Object {
-            $inf = Join-Path $_.FullName ($_.Name -replace '\.inf_amd64_.*$', '.inf')
-            (Test-Path $inf) -and (Select-String -Path $inf -SimpleMatch "`"$v`"" -Quiet)
-        } | Select-Object -First 1
+function Find-PacoteNoStore([string]$v, $gpu) {
+    # Procura no DriverStore um pacote gráfico desta versão que suporte a placa.
+    foreach ($d in Get-ChildItem "$sys32\DriverStore\FileRepository" -Directory -Filter '*.inf_amd64_*' | Where-Object { $_.Name -match '^[a-z]\d{6,}\.inf_' }) {
+        $inf = Join-Path $d.FullName ($d.Name -replace '\.inf_amd64_.*$', '.inf')
+        if (-not (Test-Path -LiteralPath $inf)) { continue }
+        if (-not (Select-String -LiteralPath $inf -SimpleMatch -Pattern "`"$v`"" -Quiet)) { continue }
+        foreach ($id in $gpu.Hardware) {
+            if (Select-String -LiteralPath $inf -Pattern ([regex]::Escape($id) + '\s*(,|;|$)') -Quiet) { return $d }
+        }
+    }
+}
+
+# --- fluxo principal ----------------------------------------------------------
+function Resolve-PlacaEPagina {
+    $placas = @(Get-PlacasAmd)
+    if (-not $placas) { throw 'Não encontrei nenhuma placa gráfica AMD neste PC.' }
+    $catalogo = @(Get-Catalogo | Where-Object { $_.Url -match '/drivers\.html/(graphics|processors)/' })
+    if ($Placa) {
+        $prod = Find-Produto $catalogo $Placa
+        if (-not $prod) { throw "Não encontrei '$Placa' na lista da AMD." }
+        $p = $placas | Sort-Object { -not $_.Versao } | Select-Object -First 1
+        return [pscustomobject]@{ Placa = $p; Url = $prod.Url; Titulo = $prod.Titulo }
+    }
+    foreach ($p in $placas) {
+        $prod = Find-Produto $catalogo $p.Nome
+        if ($prod) { return [pscustomobject]@{ Placa = $p; Url = $prod.Url; Titulo = $prod.Titulo } }
+    }
+    # Gráficos integrados têm nomes genéricos; nesse caso procura-se pelo processador.
+    $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+    $prod = Find-Produto $catalogo $cpu
+    if ($prod) { return [pscustomobject]@{ Placa = $placas[0]; Url = $prod.Url; Titulo = $prod.Titulo } }
+    $script:escolhas = @($catalogo | Sort-Object Titulo -Unique | Select-Object Titulo, Chave)
+    throw "Não reconheci a placa '$($placas[0].Nome)'. Indica o modelo da placa ou do processador, por exemplo: -Placa ""RX 7600"""
+}
+
+function Select-Alvo($disponiveis, [string]$vAtual, $historico) {
+    if ($Versao) {
+        $a = $disponiveis | Where-Object { $_.Versao -eq $Versao } | Select-Object -First 1
+        if (-not $a) { throw "A AMD não disponibiliza o Adrenalin $Versao para esta placa. Usa -Listar para ver as opções." }
+        return $a
+    }
+    if (-not $vAtual) { throw 'Não consegui saber a versão atual do Adrenalin. Escolhe uma com -Versao (vê as opções com -Listar).' }
+    $menores = @($disponiveis | Where-Object { [version]$_.Versao -lt [version]$vAtual })
+    if (-not $menores) { throw "A AMD não tem versões anteriores à $vAtual para esta placa." }
+    # Primeiro a última que este PC já usou; se não houver, a imediatamente anterior no site.
+    $usada = $menores | Where-Object { $historico -contains $_.Versao } | Select-Object -First 1
+    if ($usada) { return $usada }
+    return $menores[0]
 }
 
 function Invoke-Rollback {
-    Passo 'A detetar o driver atual'
-    $atual = Get-DriverAtual
-    if (-not $atual) { throw 'Não encontrei uma placa AMD com o Adrenalin instalado.' }
-    $vAtual = $atual.RadeonSoftwareVersion
-    Write-Host "$($atual.DriverDesc): Adrenalin $vAtual (driver $($atual.DriverVersion))"
+    foreach ($f in $curl, $tar) { if (-not (Test-Path $f)) { throw "Falta $f. É preciso o Windows 10 (1803) ou mais recente." } }
 
-    $alvo = $Versao
-    if (-not $alvo) {
-        $historico = @(Get-Historico | Sort-Object { [version]$_ } -Unique)
-        if ($historico) { Write-Host "Versões já instaladas neste PC: $($historico -join ', ')" }
-        $alvo = $historico | Where-Object { [version]$_ -lt [version]$vAtual } | Select-Object -Last 1
-        if (-not $alvo) {
-            Write-Host 'Sem histórico; a procurar a versão anterior no site da AMD...'
-            $alvo = Find-VersaoAnteriorOnline ([version]$vAtual)
-        }
-        if (-not $alvo) { throw 'Não consegui descobrir a versão anterior. Usa -Versao, por exemplo: -Versao 26.11.2' }
-    }
-    if ($alvo -eq $vAtual) { Write-Host "O Adrenalin $alvo já está instalado. Nada a fazer." -ForegroundColor Green; return }
-    Write-Host "Plano: Adrenalin $vAtual -> $alvo" -ForegroundColor Green
+    Passo 'A identificar a placa'
+    $r = Resolve-PlacaEPagina
+    $gpu = $r.Placa
+    $vAtual = $gpu.Versao
+    $mostra = if ($vAtual) { "Adrenalin $vAtual" } else { 'versão do Adrenalin desconhecida' }
+    Write-Host "$($gpu.Nome): $mostra (driver $($gpu.Driver))"
+    Write-Host "Página da AMD: $($r.Titulo) - $($r.Url)"
 
-    if ($Simular) {
-        $local = Get-ChildItem $pastaInst -Filter "*adrenalin-edition-$alvo-win11-c.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($local) { Write-Host "Instalador local: $($local.FullName)" }
-        else {
-            $info = Find-Url $alvo
-            if (-not $info) { throw "O Adrenalin $alvo não está disponível no site da AMD." }
-            Write-Host ("Iria descarregar: {0} ({1:N0} MB)" -f $info.Url, ($info.Tamanho / 1MB))
+    $disponiveis = @(Get-Instaladores $r.Url)
+    if (-not $disponiveis) { throw 'A página da AMD não tem instaladores Adrenalin para esta placa e este Windows.' }
+    $historico = @(Get-Historico | Sort-Object { [version]$_ } -Unique)
+
+    if ($JsonPara) {
+        $sugerida = try { (Select-Alvo $disponiveis $vAtual $historico).Versao } catch { '' }
+        $dados = [pscustomobject]@{
+            Placa = $gpu.Nome; Versao = $vAtual; Driver = $gpu.Driver; Sugerida = $sugerida
+            Versoes = @($disponiveis | Select-Object Versao, Data, Tamanho, Tipo, @{ n = 'Usada'; e = { $historico -contains $_.Versao } })
         }
-        Write-Host 'Simulação: nada foi alterado.'
+        [IO.File]::WriteAllText($JsonPara, ($dados | ConvertTo-Json -Depth 4))
         return
     }
 
+    if ($Listar) {
+        Passo 'Versões disponíveis'
+        foreach ($d in $disponiveis) {
+            $nota = if ($d.Versao -eq $vAtual) { '  <- atual' } elseif ($historico -contains $d.Versao) { '  (já usada neste PC)' } else { '' }
+            Write-Host "$($d.Versao)$nota"
+        }
+        return
+    }
+
+    $item = Select-Alvo $disponiveis $vAtual $historico
+    $alvo = $item.Versao
+    if ($alvo -eq $vAtual) { Write-Host "O Adrenalin $alvo já está instalado. Nada a fazer." -ForegroundColor Green; return }
+    Write-Host "Plano: $mostra -> Adrenalin $alvo" -ForegroundColor Green
+    Write-Host "Instalador: $($item.Url)"
+    if ($Simular) { Write-Host 'Simulação: nada foi alterado.'; return }
+
     Passo 'A obter o instalador'
-    $exe = Get-Instalador $alvo
+    $exe = Get-Instalador $item $gpu
     Write-Host "Verificado: $exe" -ForegroundColor Green
     if ($SoDescarregar) { return }
 
@@ -170,7 +295,7 @@ function Invoke-Rollback {
     }
     if (-not $Sim) {
         Write-Host "`nO ecrã vai piscar ou ficar preto durante uns momentos. Guarda o trabalho e fecha jogos e vídeos."
-        if ((Read-Host "Instalar o Adrenalin $alvo agora? (s/n)") -notmatch '^\s*s') { Write-Host 'Cancelado.'; return }
+        if ((Read-Host "Instalar o Adrenalin $alvo agora? (s/n)") -notmatch '^\s*[sy]') { Write-Host 'Cancelado.'; return }
     }
 
     if (-not $SemPontoRestauro) {
@@ -183,52 +308,61 @@ function Invoke-Rollback {
     }
 
     Passo "A instalar o Adrenalin $alvo (demora alguns minutos)"
-    $p = Start-Process $exe -ArgumentList '-INSTALL' -PassThru -Wait
+    $p = Start-Process -FilePath $exe -ArgumentList '-INSTALL' -PassThru -Wait
     Wait-InstaladorAmd
     Write-Host "O instalador terminou com o código $($p.ExitCode)."
 
-    $novo = Get-DriverAtual
-    if ($novo -and $novo.RadeonSoftwareVersion -ne $alvo) {
+    $novo = Get-PlacasAmd | Where-Object { $_.Id -eq $gpu.Id }
+    if ($novo -and $novo.Versao -ne $alvo) {
         # O Windows pode preferir o driver mais recente. Só o remove se o antigo já estiver no DriverStore.
-        if ((Find-PacoteNoStore $alvo) -and $novo.InfPath -match '^oem\d+\.inf$') {
-            Passo "O Windows manteve o $($novo.RadeonSoftwareVersion); a remover esse pacote ($($novo.InfPath))"
-            & $pnputil /delete-driver $novo.InfPath /uninstall /force | Out-Host
+        if ($novo.Inf -match '^oem\d+\.inf$' -and (Find-PacoteNoStore $alvo $gpu)) {
+            Passo "O Windows manteve o driver $($novo.Driver); a remover esse pacote ($($novo.Inf))"
+            & $pnputil /delete-driver $novo.Inf /uninstall /force | Out-Host
             & $pnputil /scan-devices | Out-Host
             Start-Sleep -Seconds 15
-            $novo = Get-DriverAtual
+            $novo = Get-PlacasAmd | Where-Object { $_.Id -eq $gpu.Id }
         }
     }
 
     Passo 'Resultado'
-    if (-not $novo -or $novo.RadeonSoftwareVersion -ne $alvo) {
-        $v = if ($novo) { $novo.RadeonSoftwareVersion } else { 'nenhuma' }
+    if (-not $novo -or $novo.Versao -ne $alvo) {
+        $v = if ($novo.Versao) { $novo.Versao } else { 'nenhuma' }
         throw "O downgrade não ficou feito (versão ativa: $v). Reinicia e corre outra vez. Se continuar, usa o AMD Cleanup Utility e depois instala: $exe"
     }
-    Write-Host "Feito: Adrenalin $($novo.RadeonSoftwareVersion) (driver $($novo.DriverVersion))." -ForegroundColor Green
+    Write-Host "Feito: Adrenalin $($novo.Versao) (driver $($novo.Driver))." -ForegroundColor Green
     Write-Host 'Desliga as atualizações automáticas no AMD Software para ele não voltar a instalar a versão nova.'
     if ($Reiniciar) { & "$sys32\shutdown.exe" /r /t 30 /c 'AmdRollback: a reiniciar para concluir o downgrade.' }
     else { Write-Host 'Reinicia o PC para concluir.' }
 }
 
 # --- arranque -----------------------------------------------------------------
+$soLeitura = $Simular -or $Listar -or $JsonPara
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $admin -and -not $Simular -and -not $SoDescarregar) {
+if (-not $admin -and -not $soLeitura -and -not $SoDescarregar) {
     $lista = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
     if ($Versao) { $lista += @('-Versao', $Versao) }
+    if ($Placa) { $lista += @('-Placa', "`"$Placa`"") }
     foreach ($o in 'Sim', 'Reiniciar', 'SemPontoRestauro') { if ($PSBoundParameters[$o]) { $lista += "-$o" } }
     try { Start-Process "$sys32\WindowsPowerShell\v1.0\powershell.exe" -Verb RunAs -ArgumentList $lista }
     catch { Write-Host 'São precisas permissões de administrador.' -ForegroundColor Red; exit 1 }
     exit 0
 }
 
+# O curl devolve UTF-8.
+try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch { }
 $codigo = 0
+$script:escolhas = @()
 $comLog = $false
-if (-not $Simular) {
-    try { Start-Transcript (Join-Path $PSScriptRoot 'AmdRollback.log') -Append | Out-Null; $comLog = $true } catch { }
+if (-not $soLeitura) {
+    try { Start-Transcript -LiteralPath (Join-Path $PSScriptRoot 'AmdRollback.log') -Append | Out-Null; $comLog = $true } catch { }
 }
 try { Invoke-Rollback }
-catch { Write-Host "`nERRO: $($_.Exception.Message)" -ForegroundColor Red; $codigo = 1 }
+catch {
+    Write-Host "`nERRO: $($_.Exception.Message)" -ForegroundColor Red
+    if ($JsonPara) { [IO.File]::WriteAllText($JsonPara, ([pscustomobject]@{ Erro = $_.Exception.Message; Escolhas = $script:escolhas } | ConvertTo-Json -Depth 4)) }
+    $codigo = 1
+}
 finally { if ($comLog) { Stop-Transcript | Out-Null } }
-if (-not $Simular -and -not $SoDescarregar -and -not $Sim) { Read-Host "`nEnter para fechar" | Out-Null }
+if (-not $soLeitura -and -not $SoDescarregar -and -not $Sim) { Read-Host "`nEnter para fechar" | Out-Null }
 exit $codigo
