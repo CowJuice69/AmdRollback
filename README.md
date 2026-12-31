@@ -8,7 +8,7 @@ AMD's installer removes the old driver, so Windows' own "Roll Back Driver" butto
 
 ## How to use
 
-1. Click **Code → Download ZIP** and extract the whole folder.
+1. Download the ZIP from [Releases](https://github.com/CowJuice69/AmdRollback/releases) and extract the whole folder.
 2. Open `AmdRollback.bat`. If Windows warns that the file came from the Internet, click **More info → Run anyway**.
 3. The previous version is already selected; choose another one if you prefer. Close games and videos, then click **Install**.
 4. Restart when it finishes, and turn off automatic updates in AMD Software so it doesn't install the newer version again.
