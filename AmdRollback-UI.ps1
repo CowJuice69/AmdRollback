@@ -1,4 +1,4 @@
-﻿# AmdRollback window: lists the available versions and calls AmdRollback.ps1 to install the chosen one.
+# AmdRollback window: lists the available versions and calls AmdRollback.ps1 to install the chosen one.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 
@@ -45,6 +45,7 @@ $log = Join-Path $PSScriptRoot 'AmdRollback.log'
     </StackPanel>
     <DockPanel Grid.Row="5" Margin="0,14,0,0" LastChildFill="False">
       <Button x:Name="Refresh" DockPanel.Dock="Left" Content="Refresh list" Padding="14,8"/>
+      <Button x:Name="Cancel" DockPanel.Dock="Left" Content="Cancel download" Padding="14,8" Margin="8,0,0,0" Visibility="Collapsed"/>
       <Button x:Name="Install" DockPanel.Dock="Right" Content="Install" Padding="20,8" FontWeight="SemiBold" IsEnabled="False"/>
     </DockPanel>
   </Grid>
@@ -52,13 +53,14 @@ $log = Join-Path $PSScriptRoot 'AmdRollback.log'
 '@
 $window = [Windows.Markup.XamlReader]::Load((New-Object Xml.XmlNodeReader $xaml))
 $ui = @{}
-foreach ($n in 'GpuName', 'Current', 'ModelPanel', 'Model', 'Versions', 'RestorePoint', 'Restart', 'Status', 'Bar', 'Refresh', 'Install') {
+foreach ($n in 'GpuName', 'Current', 'ModelPanel', 'Model', 'Versions', 'RestorePoint', 'Restart', 'Status', 'Bar', 'Refresh', 'Cancel', 'Install') {
     $ui[$n] = $window.FindName($n)
 }
 $script:proc = $null
 $script:mode = ''
 $script:json = ''
 $script:chosen = ''
+$script:statusFile = ''
 
 function Update-InstallButton([bool]$busy) {
     $s = $ui.Versions.SelectedItem
@@ -69,6 +71,8 @@ function Update-InstallButton([bool]$busy) {
 function Set-Busy([bool]$busy, [string]$text) {
     $ui.Status.Text = $text
     $ui.Bar.Visibility = if ($busy) { 'Visible' } else { 'Hidden' }
+    $ui.Bar.IsIndeterminate = $true
+    $ui.Cancel.Visibility = 'Collapsed'
     foreach ($n in 'Versions', 'Refresh', 'RestorePoint', 'Restart', 'Model') { $ui[$n].IsEnabled = -not $busy }
     Update-InstallButton $busy
 }
@@ -128,6 +132,19 @@ function Complete-Listing {
     if ($ui.Versions.SelectedItem) { $ui.Versions.ScrollIntoView($ui.Versions.SelectedItem) }
 }
 
+function Update-Progress {
+    $s = ''
+    try { $s = [IO.File]::ReadAllText($script:statusFile) } catch { return }
+    if ($s -notmatch '^(-?\d+)\|(.+)$') { return }
+    $percent = [int]$Matches[1]
+    $ui.Status.Text = $Matches[2]
+    $ui.Bar.IsIndeterminate = $percent -lt 0
+    if ($percent -ge 0) { $ui.Bar.Value = $percent }
+    # Only a download can be stopped safely; an installation cannot.
+    $canCancel = $percent -ge 0 -and -not (Test-Path -LiteralPath "$script:statusFile.cancel")
+    $ui.Cancel.Visibility = if ($canCancel) { 'Visible' } else { 'Collapsed' }
+}
+
 function Start-Install {
     $s = $ui.Versions.SelectedItem
     if (-not $s) { return }
@@ -135,19 +152,21 @@ function Start-Install {
     if ($ui.Restart.IsChecked) { $msg += "`n`nThe PC restarts 30 seconds after it finishes." }
     if ([Windows.MessageBox]::Show($window, $msg, 'AmdRollback', 'OKCancel', 'Warning') -ne 'OK') { return }
     try {
-        $a = (Get-BaseArgs) + @('-Version', $s.Version, '-Yes')
+        $script:statusFile = [IO.Path]::GetTempFileName()
+        $a = (Get-BaseArgs) + @('-Version', $s.Version, '-Yes', '-StatusTo', "`"$script:statusFile`"")
         if (-not $ui.RestorePoint.IsChecked) { $a += '-NoRestorePoint' }
         if ($ui.Restart.IsChecked) { $a += '-Restart' }
-        $script:proc = Start-Process $ps -ArgumentList $a -Verb RunAs -PassThru
+        $script:proc = Start-Process $ps -ArgumentList $a -Verb RunAs -WindowStyle Hidden -PassThru
         $null = $script:proc.Handle
     } catch { $ui.Status.Text = "Could not start: $($_.Exception.Message)"; return }
     $script:chosen = $s.Version
     $script:mode = 'install'
-    Set-Busy $true "Downloading and installing Adrenalin $($s.Version). Progress is shown in the other window; do not close it."
+    Set-Busy $true "Preparing Adrenalin $($s.Version)..."
     $timer.Start()
 }
 
 function Complete-Install {
+    Remove-Item -LiteralPath $script:statusFile, "$script:statusFile.cancel" -ErrorAction SilentlyContinue
     if ($script:proc.ExitCode -eq 0) {
         [void][Windows.MessageBox]::Show($window, "Adrenalin $script:chosen is installed.`n`nRestart the PC and turn off automatic updates in AMD Software so it does not install the newer version again.", 'AmdRollback', 'OK', 'Information')
         Start-Listing
@@ -158,13 +177,17 @@ function Complete-Install {
         $err = Get-Content -LiteralPath $log -Tail 40 | Where-Object { $_ -match '^ERROR: ' } | Select-Object -Last 1
     }
     if (-not $err) { $err = 'The installation did not finish.' }
+    if ($err -match '^ERROR: (Canceled\..*)') { Set-Busy $false $Matches[1]; return }
     Set-Busy $false "$err`nDetails: $log"
 }
 
 $timer = New-Object Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromMilliseconds(300)
 $timer.Add_Tick({
-    if (-not $script:proc.HasExited) { return }
+    if (-not $script:proc.HasExited) {
+        if ($script:mode -eq 'install') { Update-Progress }
+        return
+    }
     $timer.Stop()
     if ($script:mode -eq 'list') { Complete-Listing } else { Complete-Install }
 })
@@ -172,6 +195,10 @@ $ui.Versions.Add_SelectionChanged({ Update-InstallButton $false })
 $ui.Refresh.Add_Click({ Start-Listing })
 $ui.Model.Add_SelectionChanged({ if ($ui.Model.SelectedItem) { Start-Listing } })
 $ui.Install.Add_Click({ Start-Install })
+$ui.Cancel.Add_Click({
+    [IO.File]::WriteAllText("$script:statusFile.cancel", '')
+    $ui.Cancel.Visibility = 'Collapsed'
+})
 $window.Add_ContentRendered({ Start-Listing })
 $window.Add_Closing({
     if ($script:mode -eq 'install' -and $script:proc -and -not $script:proc.HasExited) {

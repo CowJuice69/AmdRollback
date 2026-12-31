@@ -1,4 +1,4 @@
-﻿<#
+<#
   AmdRollback - rolls the AMD Adrenalin driver back to an earlier version.
   The GPU, versions and links are looked up at run time, on this PC and on AMD's website.
 
@@ -14,7 +14,8 @@
 param(
     [ValidatePattern('^(\d{2}\.\d{1,2}\.\d{1,2})?$')][string]$Version = '',
     [ValidatePattern('^[A-Za-z0-9 .+()/-]*$')][string]$Gpu = '',
-    [string]$JsonTo = '',   # used by the window (AmdRollback-UI.ps1)
+    [string]$JsonTo = '',     # used by the window (AmdRollback-UI.ps1)
+    [string]$StatusTo = '',   # used by the window: progress goes here; "<file>.cancel" stops a download
     [switch]$List,
     [switch]$DryRun,
     [switch]$DownloadOnly,
@@ -32,7 +33,11 @@ $installerDir = Join-Path $PSScriptRoot 'installers'
 $catalogUrl = 'https://www.amd.com/en/support/download/drivers.html'
 $ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36'
 
-function Write-Step($t) { Write-Host "`n==> $t" -ForegroundColor Cyan }
+function Set-Status([string]$text, [int]$percent = -1) {
+    if (-not $StatusTo) { return }
+    try { [IO.File]::WriteAllText($StatusTo, "$percent|$text") } catch { }   # the window may be reading it
+}
+function Write-Step($t) { Write-Host "`n==> $t" -ForegroundColor Cyan; Set-Status $t }
 function Write-Note($t) { Write-Host "WARNING: $t" -ForegroundColor Yellow }
 
 # --- this PC ------------------------------------------------------------------
@@ -159,6 +164,27 @@ function Test-Compatible([string]$file, $device) {
     } finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
+function Save-Download([string]$url, [string]$file, [string]$label) {
+    $total = 0
+    $head = (& $curl -sIL --max-time 30 -A $ua -e $catalogUrl $url) -join "`n"
+    if ($head -match '(?i)content-length:\s*(\d{6,})') { $total = [long]$Matches[1] }
+    $a = @('-fL', '-C', '-', '--retry', '5', '--progress-bar', '-A', "`"$ua`"", '-e', $catalogUrl, '-o', "`"$file`"", $url)
+    $p = Start-Process -FilePath $curl -ArgumentList $a -NoNewWindow -PassThru
+    $null = $p.Handle   # without this, ExitCode may be empty
+    while (-not $p.WaitForExit(500)) {
+        if ($StatusTo -and (Test-Path -LiteralPath "$StatusTo.cancel")) {
+            $p.Kill()
+            $p.WaitForExit()
+            throw 'Canceled. The next download continues from where this one stopped.'
+        }
+        if ($total -and (Test-Path -LiteralPath $file)) {
+            $done = (Get-Item -LiteralPath $file).Length
+            Set-Status ("Downloading {0}: {1:N0} of {2:N0} MB" -f $label, ($done / 1MB), ($total / 1MB)) ([math]::Min(100, 100 * $done / $total))
+        }
+    }
+    return $p.ExitCode
+}
+
 function Get-Installer($item, $device) {
     New-Item -ItemType Directory -Force $installerDir | Out-Null
     $target = Join-Path $installerDir (Split-Path $item.Url -Leaf)
@@ -171,10 +197,11 @@ function Get-Installer($item, $device) {
     }
 
     Write-Host "Downloading $($item.Url)"
-    & $curl -fL -C - --retry 5 --progress-bar -A $ua -e $catalogUrl -o $partial $item.Url | Out-Host
-    if ($LASTEXITCODE -ne 0) {
-        throw "The download failed (curl $LASTEXITCODE). Run it again to resume. If it keeps failing, delete: $partial"
+    $exit = Save-Download $item.Url $partial "Adrenalin $($item.Version)"
+    if ($exit -ne 0) {
+        throw "The download failed (curl $exit). Run it again to resume. If it keeps failing, delete: $partial"
     }
+    Set-Status 'Verifying the installer'
     # Signatures are only checked on .exe files, so rename first.
     Move-Item -LiteralPath $partial -Destination $target -Force
     if (-not (Test-Signature $target)) {
