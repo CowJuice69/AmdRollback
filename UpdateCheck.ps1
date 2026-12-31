@@ -1,7 +1,7 @@
 # AmdRollback update notice. Dot-source this file; no network access happens
 # until Get-AmdRollbackUpdate is called. Compatible with Windows PowerShell 5.1.
 
-$AmdRollbackVersion = '0.2.0'
+$AmdRollbackVersion = '0.2.0-beta.1'
 $script:AmdRollbackApiUrl = 'https://api.github.com/repos/CowJuice69/AmdRollback/releases?per_page=20'
 $script:AmdRollbackReleasePage = 'https://github.com/CowJuice69/AmdRollback/releases/tag/'
 $script:AmdRollbackUpdateAgent = 'AmdRollback-update-check'

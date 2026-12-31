@@ -2,12 +2,12 @@
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 
-$ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$ps = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
 $engine = Join-Path $PSScriptRoot 'AmdRollback.ps1'
 $log = Join-Path $PSScriptRoot 'AmdRollback.log'
 $updateFile = Join-Path $PSScriptRoot 'UpdateCheck.ps1'
-. $updateFile
 $script:updateDisabled = @('1', 'true', 'yes') -contains ([string]$env:AMDROLLBACK_NO_UPDATE_CHECK).Trim().ToLowerInvariant()
+try { . $updateFile } catch { $script:updateDisabled = $true }   # the notice is optional; the rollback is not
 
 [xml]$xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -70,7 +70,6 @@ $script:json = ''
 $script:chosen = ''
 $script:statusFile = ''
 $script:updateRunning = $false
-$script:updatePending = $false
 $script:updatePowerShell = $null
 $script:updateAsync = $null
 $script:updateUrl = ''
@@ -159,7 +158,7 @@ function Update-Progress {
 }
 
 function Start-UpdateCheck {
-    if ($script:updateDisabled -or $script:updateRunning -or $script:updatePending) { return }
+    if ($script:updateDisabled -or $script:updateRunning) { return }
     $script:updateRunning = $true
     try {
         $psUpdate = [powershell]::Create()
@@ -178,6 +177,8 @@ function Start-UpdateCheck {
 }
 
 function Complete-UpdateCheck {
+    # EndInvoke blocks until the check is done, so only call it then: the window must never freeze.
+    if ($script:updateAsync -and -not $script:updateAsync.IsCompleted) { return }
     $psUpdate = $script:updatePowerShell
     $result = $null
     try {
@@ -198,19 +199,9 @@ function Complete-UpdateCheck {
         $ui.UpdateText.Text = "New version available: $($result.Label) (you have $AmdRollbackVersion)"
         $ui.UpdatePanel.Visibility = 'Visible'
     }
-    if ($script:updatePending) {
-        $script:updatePending = $false
-        Start-Install
-    }
 }
 
 function Start-Install {
-    # Never run the rollback while the background update check is still active.
-    if ($script:updateRunning) {
-        $script:updatePending = $true
-        $ui.Status.Text = 'Waiting for the update check to finish before starting...'
-        return
-    }
     $s = $ui.Versions.SelectedItem
     if (-not $s) { return }
     $msg = "Install Adrenalin $($s.Version)?`n`nThe screen will flicker or go black for a moment. Save your work and close games and videos."

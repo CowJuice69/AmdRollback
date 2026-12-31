@@ -44,11 +44,11 @@ Your GPU is detected automatically. If it isn't recognized, choose it from the l
 
 ## 🔔 Update notice
 
-The window checks GitHub Releases in the background after it opens (never during a rollback) and, when a newer version exists, shows a small line with the version and a release-page link. The link opens through the full `explorer.exe` path from the Windows folder. Nothing is downloaded or installed automatically.
+When the window opens it asks GitHub once, in the background, whether a newer version exists. If so, it shows a small line with a link to the release page. Nothing is downloaded or installed automatically.
 
-To turn the check off, set the environment variable `AMDROLLBACK_NO_UPDATE_CHECK=1` before starting the app. On the command line, `-CheckUpdate` prints the result and exits before any elevation, driver detection or log writing; no other rollback path uses this check, and a failed check never affects a rollback.
+Set the environment variable `AMDROLLBACK_NO_UPDATE_CHECK=1` to turn it off. A failed check never affects a rollback.
 
-Versions up to v0.1.0 have no update check and must be updated by hand once by replacing the folder with the new ZIP. After that, the notice is informational only and updating stays manual.
+Versions up to v0.1.0 have no update check, so replace the folder with the new ZIP by hand.
 
 ## 🔍 What it does
 

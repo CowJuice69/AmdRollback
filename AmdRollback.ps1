@@ -48,7 +48,7 @@ if ($CheckUpdate) {
     }
 }
 
-$sys32 = Join-Path $env:SystemRoot 'System32'
+$sys32 = [Environment]::SystemDirectory   # not $env:SystemRoot, which a user process can change
 $curl = Join-Path $sys32 'curl.exe'
 $tar = Join-Path $sys32 'tar.exe'
 $pnputil = Join-Path $sys32 'pnputil.exe'
@@ -363,6 +363,8 @@ function Invoke-Rollback {
 
     Write-Step "Installing Adrenalin $target (this takes a few minutes)"
     # Not -Wait: it also waits for child processes, and AMD Software stays open after the install.
+    # Check again: the file sat in a normal folder during the question and the restore point.
+    if (-not (Test-Signature $exe)) { throw "The installer changed after it was verified. Nothing was installed. Delete it and try again: $exe" }
     $p = Start-Process -FilePath $exe -ArgumentList '-INSTALL' -PassThru
     $null = $p.Handle
     $p.WaitForExit()
