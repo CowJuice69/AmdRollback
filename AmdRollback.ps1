@@ -218,10 +218,12 @@ function Get-Installer($item, $device) {
 function Wait-AmdInstaller {
     # Setup may hand over to another process; only continue once they have all finished.
     $deadline = (Get-Date).AddMinutes(20)
+    $idle = 0
     do {
-        Start-Sleep -Seconds 5
+        Start-Sleep -Seconds 3
         $running = Get-Process -Name 'ATISetup' -ErrorAction SilentlyContinue
-    } while ($running -and (Get-Date) -lt $deadline)
+        $idle = if ($running) { 0 } else { $idle + 1 }
+    } while ($idle -lt 3 -and (Get-Date) -lt $deadline)
     if ($running) { throw "AMD's installer did not finish within 20 minutes. Do not turn off the PC while it is working." }
 }
 
@@ -337,7 +339,10 @@ function Invoke-Rollback {
     }
 
     Write-Step "Installing Adrenalin $target (this takes a few minutes)"
-    $p = Start-Process -FilePath $exe -ArgumentList '-INSTALL' -PassThru -Wait
+    # Not -Wait: it also waits for child processes, and AMD Software stays open after the install.
+    $p = Start-Process -FilePath $exe -ArgumentList '-INSTALL' -PassThru
+    $null = $p.Handle
+    $p.WaitForExit()
     Wait-AmdInstaller
     Write-Host "The installer finished with code $($p.ExitCode)."
 

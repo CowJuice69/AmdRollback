@@ -169,7 +169,7 @@ function Complete-Install {
     Remove-Item -LiteralPath $script:statusFile, "$script:statusFile.cancel" -ErrorAction SilentlyContinue
     if ($script:proc.ExitCode -eq 0) {
         [void][Windows.MessageBox]::Show($window, "Adrenalin $script:chosen is installed.`n`nRestart the PC and turn off automatic updates in AMD Software so it does not install the newer version again.", 'AmdRollback', 'OK', 'Information')
-        Start-Listing
+        $window.Close()
         return
     }
     $err = $null
