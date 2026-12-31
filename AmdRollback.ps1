@@ -7,6 +7,7 @@
   .\AmdRollback.ps1 -Version X.Y.Z     install a specific version
   .\AmdRollback.ps1 -DryRun            show what it would do, without changing anything
   .\AmdRollback.ps1 -DownloadOnly      only download and verify the installer
+  .\AmdRollback.ps1 -CheckUpdate       check GitHub for a newer version, then exit
   Other options: -Gpu "model name" (only if detection fails), -Yes (don't ask),
                  -Restart (restart when done), -NoRestorePoint
 #>
@@ -21,10 +22,32 @@ param(
     [switch]$DownloadOnly,
     [switch]$Yes,
     [switch]$Restart,
-    [switch]$NoRestorePoint
+    [switch]$NoRestorePoint,
+    [switch]$CheckUpdate
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Explicit update notice: prints the result and exits before elevation, driver
+# detection, logging or any rollback code.
+if ($CheckUpdate) {
+    try {
+        . (Join-Path $PSScriptRoot 'UpdateCheck.ps1')
+        $update = Get-AmdRollbackUpdate
+        if ($null -ne $update) {
+            Write-Host "New version available: $($update.Label)"
+            Write-Host "Release page: $($update.Url)"
+            Write-Host 'Nothing was downloaded or installed; update by hand when convenient.'
+        } else {
+            Write-Host "AmdRollback $AmdRollbackVersion is up to date (no newer release found)."
+        }
+        exit 0
+    } catch {
+        Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red
+        exit 1
+    }
+}
+
 $sys32 = Join-Path $env:SystemRoot 'System32'
 $curl = Join-Path $sys32 'curl.exe'
 $tar = Join-Path $sys32 'tar.exe'

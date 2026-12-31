@@ -5,6 +5,9 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $engine = Join-Path $PSScriptRoot 'AmdRollback.ps1'
 $log = Join-Path $PSScriptRoot 'AmdRollback.log'
+$updateFile = Join-Path $PSScriptRoot 'UpdateCheck.ps1'
+. $updateFile
+$script:updateDisabled = @('1', 'true', 'yes') -contains ([string]$env:AMDROLLBACK_NO_UPDATE_CHECK).Trim().ToLowerInvariant()
 
 [xml]$xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -15,6 +18,7 @@ $log = Join-Path $PSScriptRoot 'AmdRollback.log'
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
     <StackPanel Grid.Row="0" Margin="0,0,0,14">
       <TextBlock x:Name="GpuName" Text="Identifying the GPU..." FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap"/>
@@ -43,7 +47,11 @@ $log = Join-Path $PSScriptRoot 'AmdRollback.log'
       <TextBlock x:Name="Status" TextWrapping="Wrap"/>
       <ProgressBar x:Name="Bar" IsIndeterminate="True" Height="4" Margin="0,8,0,0"/>
     </StackPanel>
-    <DockPanel Grid.Row="5" Margin="0,14,0,0" LastChildFill="False">
+    <StackPanel x:Name="UpdatePanel" Grid.Row="5" Orientation="Horizontal" Margin="0,8,0,0" Visibility="Collapsed">
+      <TextBlock x:Name="UpdateText" Foreground="#FF777777" FontSize="12" VerticalAlignment="Center"/>
+      <Button x:Name="UpdateLink" Content="View release" Margin="8,0,0,0" Padding="0" BorderThickness="0" Background="Transparent" Foreground="#FF0B5CAD" FontSize="12" Cursor="Hand" VerticalAlignment="Center"/>
+    </StackPanel>
+    <DockPanel Grid.Row="6" Margin="0,14,0,0" LastChildFill="False">
       <Button x:Name="Refresh" DockPanel.Dock="Left" Content="Refresh list" Padding="14,8"/>
       <Button x:Name="Cancel" DockPanel.Dock="Left" Content="Cancel download" Padding="14,8" Margin="8,0,0,0" Visibility="Collapsed"/>
       <Button x:Name="Install" DockPanel.Dock="Right" Content="Install" Padding="20,8" FontWeight="SemiBold" IsEnabled="False"/>
@@ -53,7 +61,7 @@ $log = Join-Path $PSScriptRoot 'AmdRollback.log'
 '@
 $window = [Windows.Markup.XamlReader]::Load((New-Object Xml.XmlNodeReader $xaml))
 $ui = @{}
-foreach ($n in 'GpuName', 'Current', 'ModelPanel', 'Model', 'Versions', 'RestorePoint', 'Restart', 'Status', 'Bar', 'Refresh', 'Cancel', 'Install') {
+foreach ($n in 'GpuName', 'Current', 'ModelPanel', 'Model', 'Versions', 'RestorePoint', 'Restart', 'Status', 'Bar', 'Refresh', 'Cancel', 'Install', 'UpdatePanel', 'UpdateText', 'UpdateLink') {
     $ui[$n] = $window.FindName($n)
 }
 $script:proc = $null
@@ -61,6 +69,11 @@ $script:mode = ''
 $script:json = ''
 $script:chosen = ''
 $script:statusFile = ''
+$script:updateRunning = $false
+$script:updatePending = $false
+$script:updatePowerShell = $null
+$script:updateAsync = $null
+$script:updateUrl = ''
 
 function Update-InstallButton([bool]$busy) {
     $s = $ui.Versions.SelectedItem
@@ -145,7 +158,59 @@ function Update-Progress {
     $ui.Cancel.Visibility = if ($canCancel) { 'Visible' } else { 'Collapsed' }
 }
 
+function Start-UpdateCheck {
+    if ($script:updateDisabled -or $script:updateRunning -or $script:updatePending) { return }
+    $script:updateRunning = $true
+    try {
+        $psUpdate = [powershell]::Create()
+        [void]$psUpdate.AddScript({
+            param($file)
+            try { . $file; return (Get-AmdRollbackUpdate) } catch { return $null }
+        }).AddArgument($updateFile)
+        $script:updatePowerShell = $psUpdate
+        $script:updateAsync = $psUpdate.BeginInvoke()
+        $updateTimer.Start()
+    } catch {
+        $script:updateRunning = $false
+        $script:updatePowerShell = $null
+        $script:updateAsync = $null
+    }
+}
+
+function Complete-UpdateCheck {
+    $psUpdate = $script:updatePowerShell
+    $result = $null
+    try {
+        if ($psUpdate -and $script:updateAsync) {
+            $output = @($psUpdate.EndInvoke($script:updateAsync))
+            if ($output.Count -gt 0) { $result = $output[0] }
+        }
+    } catch { $result = $null }
+    finally {
+        if ($psUpdate) { $psUpdate.Dispose() }
+        $script:updatePowerShell = $null
+        $script:updateAsync = $null
+        $script:updateRunning = $false
+        $updateTimer.Stop()
+    }
+    if ($null -ne $result -and $result.Url -is [string] -and $result.Url -match '^https://github\.com/CowJuice69/AmdRollback/releases/tag/[0-9A-Za-z.+-]+$') {
+        $script:updateUrl = $result.Url
+        $ui.UpdateText.Text = "New version available: $($result.Label) (you have $AmdRollbackVersion)"
+        $ui.UpdatePanel.Visibility = 'Visible'
+    }
+    if ($script:updatePending) {
+        $script:updatePending = $false
+        Start-Install
+    }
+}
+
 function Start-Install {
+    # Never run the rollback while the background update check is still active.
+    if ($script:updateRunning) {
+        $script:updatePending = $true
+        $ui.Status.Text = 'Waiting for the update check to finish before starting...'
+        return
+    }
     $s = $ui.Versions.SelectedItem
     if (-not $s) { return }
     $msg = "Install Adrenalin $($s.Version)?`n`nThe screen will flicker or go black for a moment. Save your work and close games and videos."
@@ -191,6 +256,17 @@ $timer.Add_Tick({
     $timer.Stop()
     if ($script:mode -eq 'list') { Complete-Listing } else { Complete-Install }
 })
+$updateTimer = New-Object Windows.Threading.DispatcherTimer
+$updateTimer.Interval = [TimeSpan]::FromMilliseconds(300)
+$updateTimer.Add_Tick({ Complete-UpdateCheck })
+$ui.UpdateLink.Add_Click({
+    if (-not $script:updateUrl) { return }
+    $windowsDir = [Environment]::GetFolderPath('Windows')
+    if (-not $windowsDir) { return }
+    $explorer = Join-Path $windowsDir 'explorer.exe'
+    if (-not (Test-Path -LiteralPath $explorer -PathType Leaf)) { return }
+    try { Start-Process -FilePath $explorer -ArgumentList $script:updateUrl | Out-Null } catch { }
+})
 $ui.Versions.Add_SelectionChanged({ Update-InstallButton $false })
 $ui.Refresh.Add_Click({ Start-Listing })
 $ui.Model.Add_SelectionChanged({ if ($ui.Model.SelectedItem) { Start-Listing } })
@@ -199,7 +275,7 @@ $ui.Cancel.Add_Click({
     [IO.File]::WriteAllText("$script:statusFile.cancel", '')
     $ui.Cancel.Visibility = 'Collapsed'
 })
-$window.Add_ContentRendered({ Start-Listing })
+$window.Add_ContentRendered({ Start-Listing; Start-UpdateCheck })
 $window.Add_Closing({
     if ($script:mode -eq 'install' -and $script:proc -and -not $script:proc.HasExited) {
         [void][Windows.MessageBox]::Show($window, 'Wait for the installation to finish before closing.', 'AmdRollback', 'OK', 'Warning')

@@ -29,6 +29,7 @@ AMD's installer removes the old driver, so Windows' own "Roll Back Driver" butto
 - Checks that the installer actually supports your GPU before installing
 - Tries to create a restore point and confirms the chosen version is active afterwards
 - Also works from the command line with `Quick rollback.bat`
+- Optional update notice (never a download or install)
 
 ## 🚀 How to use
 
@@ -40,6 +41,14 @@ AMD's installer removes the old driver, so Windows' own "Roll Back Driver" butto
 Your GPU is detected automatically. If it isn't recognized, choose it from the list that appears.
 
 > Tested end to end on an RX 7600 with Windows 11 (26.12.1 → 26.11.2). Other GPUs are detected the same way but have not been tested on real hardware.
+
+## 🔔 Update notice
+
+The window checks GitHub Releases in the background after it opens (never during a rollback) and, when a newer version exists, shows a small line with the version and a release-page link. The link opens through the full `explorer.exe` path from the Windows folder. Nothing is downloaded or installed automatically.
+
+To turn the check off, set the environment variable `AMDROLLBACK_NO_UPDATE_CHECK=1` before starting the app. On the command line, `-CheckUpdate` prints the result and exits before any elevation, driver detection or log writing; no other rollback path uses this check, and a failed check never affects a rollback.
+
+Versions up to v0.1.0 have no update check and must be updated by hand once by replacing the folder with the new ZIP. After that, the notice is informational only and updating stays manual.
 
 ## 🔍 What it does
 
@@ -63,6 +72,7 @@ Your GPU is detected automatically. If it isn't recognized, choose it from the l
 | `-Yes` | don't ask for confirmation |
 | `-Restart` | restart the PC when done |
 | `-NoRestorePoint` | don't create a restore point |
+| `-CheckUpdate` | check GitHub for a newer version and exit (no admin rights or driver access) |
 
 ## 📋 Requirements
 

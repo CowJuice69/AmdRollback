@@ -8,7 +8,15 @@ permissions:
   contents: write
 
 jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test update checker and parse scripts (Windows PowerShell 5.1)
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Test-UpdateCheck.ps1
+
   release:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,8 +25,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
+          version="$(awk -F"'" '/^\$AmdRollbackVersion/ { print $2; exit }' UpdateCheck.ps1 | tr -d '\r')"
+          if [ "v${version}" != "${TAG}" ]; then
+            echo "Tag ${TAG} does not match AmdRollbackVersion '${version}' in UpdateCheck.ps1" >&2
+            exit 1
+          fi
           zip="AmdRollback-$TAG.zip"
           git archive --format=zip --prefix=AmdRollback/ -o "$zip" HEAD
+          if ! unzip -l "$zip" | grep -q 'AmdRollback/UpdateCheck.ps1'; then
+            echo "The ZIP is missing AmdRollback/UpdateCheck.ps1" >&2
+            exit 1
+          fi
           # Tags with a hyphen (v0.1.0-beta.1) are published as pre-releases.
           flags=()
           case "$TAG" in *-*) flags+=(--prerelease) ;; esac
